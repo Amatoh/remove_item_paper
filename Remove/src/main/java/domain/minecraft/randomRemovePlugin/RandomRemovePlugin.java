@@ -12,16 +12,12 @@ import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.ItemDisplay;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.entity.ItemDisplay;
-import org.bukkit.util.Transformation;
-import org.joml.Vector3f;
-import org.joml.AxisAngle4f;
 import org.bukkit.Location;
-
-
+import org.bukkit.scheduler.BukkitRunnable;
 
 public class RandomRemovePlugin extends JavaPlugin {
 
@@ -30,7 +26,7 @@ public class RandomRemovePlugin extends JavaPlugin {
         CommandExecutor executor = (sender, command, label, args) -> {
 
             if (args.length < 2) {
-                sender.sendMessage("/removeitem <player> <count>");
+                sender.sendMessage("/removeitem <player> <count> [durationSeconds]");
                 return true;
             }
 
@@ -47,6 +43,17 @@ public class RandomRemovePlugin extends JavaPlugin {
             } catch (NumberFormatException e) {
                 sender.sendMessage("Count must be a positive number.");
                 return true;
+            }
+
+            int durationSeconds = 1;
+            if (args.length >= 3) {
+                try {
+                    durationSeconds = Integer.parseInt(args[2]);
+                    if (durationSeconds <= 0) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    sender.sendMessage("Duration must be a positive number. Using default 1 second.");
+                    durationSeconds = 1;
+                }
             }
 
             ItemStack[] inventory = target.getInventory().getContents();
@@ -69,22 +76,16 @@ public class RandomRemovePlugin extends JavaPlugin {
 
             while (removed < count && !filledSlots.isEmpty()) {
                 int slot = filledSlots.remove(random.nextInt(filledSlots.size()));
-
                 ItemStack removedItem = inventory[slot];
                 inventory[slot] = null;
-
-                if (firstRemovedItem == null) {
-                    firstRemovedItem = removedItem;
-                }
-
+                if (firstRemovedItem == null) firstRemovedItem = removedItem;
                 removed++;
             }
 
             target.getInventory().setContents(inventory);
 
-            // ★ single effect
             if (firstRemovedItem != null) {
-                showRemoveEffect(target, firstRemovedItem, removed);
+                showRemoveEffect(target, firstRemovedItem, removed, durationSeconds);
             }
 
             return true;
@@ -93,77 +94,53 @@ public class RandomRemovePlugin extends JavaPlugin {
         Objects.requireNonNull(getCommand("removeitem")).setExecutor(executor);
     }
 
-    private void showRemoveEffect(Player player, ItemStack item, int totalRemoved) {
+    private void showRemoveEffect(Player player, ItemStack item, int totalRemoved, int durationSeconds) {
         if (item == null || item.getType().isAir()) return;
 
-        // ===== Spawn location: directly in front of player's view =====
-        Location spawnLoc = player.getEyeLocation()
-                .add(player.getEyeLocation().getDirection().normalize().multiply(1.5));
-
+        Location spawnLoc = player.getEyeLocation().clone().add(player.getEyeLocation().getDirection().normalize().multiply(1.5));
         ItemDisplay display = player.getWorld().spawn(spawnLoc, ItemDisplay.class);
         display.setItemStack(item.clone());
 
-        // ===== Face the player =====
-        display.setRotation(
-                player.getLocation().getYaw() + 180f,
-                -player.getLocation().getPitch()
-        );
-
-        // ===== Big scale =====
-        Transformation transformation = new Transformation(
-                new Vector3f(0f, 0f, 0f),
-                new AxisAngle4f(0f, 0f, 1f, 0f),
-                new Vector3f(1f, 1f, 1f),
-                new AxisAngle4f(0f, 0f, 1f, 0f)
-        );
-        display.setTransformation(transformation);
-
-        // ===== Safe item name (null-safe) =====
-        Component itemName =
-                Optional.ofNullable(item.getItemMeta())
-                        .map(ItemMeta::displayName)
-                        .orElseGet(() ->
-                                Component.text(
-                                        item.getType().name().toLowerCase().replace("_", " "),
-                                        NamedTextColor.WHITE
-                                )
-                        );
+        // ActionBar表示
+        Component itemName = Optional.ofNullable(item.getItemMeta())
+                .map(ItemMeta::displayName)
+                .orElseGet(() -> Component.text(item.getType().name().toLowerCase().replace("_", " "), NamedTextColor.WHITE));
 
         Component message = Component.text("Lost: ", NamedTextColor.RED)
                 .append(itemName)
                 .append(Component.text(" x" + item.getAmount(), NamedTextColor.WHITE));
 
         if (totalRemoved > 1) {
-            message = message.append(
-                    Component.text(" (+" + (totalRemoved - 1) + " more)", NamedTextColor.GRAY)
-            );
+            message = message.append(Component.text(" (+" + (totalRemoved - 1) + " more)", NamedTextColor.GRAY));
         }
 
-        // ===== UI + effects =====
         player.sendActionBar(message);
+        player.playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
+        player.spawnParticle(Particle.TOTEM_OF_UNDYING, player.getLocation().add(0, 1.2, 0), 60, 0.6, 0.6, 0.6, 0.1);
 
-        player.playSound(
-                player.getLocation(),
-                Sound.ITEM_TOTEM_USE,
-                1.0f,
-                1.0f
-        );
+        // 追従タスク
+        new BukkitRunnable() {
+            int ticks = 0;
+            final int maxTicks = durationSeconds * 20;
 
-        player.spawnParticle(
-                Particle.TOTEM_OF_UNDYING,
-                player.getLocation().add(0, 1.2, 0),
-                60,
-                0.6, 0.6, 0.6,
-                0.1
-        );
+            @Override
+            public void run() {
+                if (!display.isValid() || ticks >= maxTicks) {
+                    display.remove();
+                    cancel();
+                    return;
+                }
 
-        // ===== Auto remove display (1 second) =====
-        Bukkit.getScheduler().runTaskLater(
-                this,
-                display::remove,
-                20L
-        );
+                Location eye = player.getEyeLocation().clone();
+                Location newLoc = eye.add(eye.getDirection().normalize().multiply(1.5));
+                display.teleport(newLoc);
+
+                float yaw = eye.getYaw() + 180f;
+                float pitch = -eye.getPitch();
+                display.setRotation(yaw, pitch);
+
+                ticks++;
+            }
+        }.runTaskTimer(this, 0L, 1L);
     }
-
-
 }
